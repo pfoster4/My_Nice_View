@@ -1,7 +1,7 @@
 # Copyright (c) 2023 The ZMK Contributors
 # SPDX-License-Identifier: MIT
 
-if SHIELD_NICE_VIEW
+if SHIELD_MY_NICE_VIEW
 
 config LS0XX_VCOM_THREAD_PRIO
     default 11
@@ -56,4 +56,4 @@ endif # !ZMK_SPLIT || ZMK_SPLIT_ROLE_CENTRAL
 config ZMK_DISPLAY_STATUS_SCREEN_BUILT_IN
     select LV_FONT_MONTSERRAT_26
 
-endif # SHIELD_NICE_VIEW
+endif # SHIELD_MY_NICE_VIEW
