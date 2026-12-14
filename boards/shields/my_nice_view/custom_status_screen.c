@@ -32,10 +32,10 @@ lv_obj_t *zmk_display_status_screen(void) {
     text_style.align = LV_TEXT_ALIGN_CENTER;
     lv_canvas_draw_text(canvas, 0, 2, TEXT_W, &text_style, "HELLO");
 
-    // Rotate the artwork 90 degrees counterclockwise.
+    // Rotate the artwork 90 degrees clockwise.
     for (int y = 0; y < TEXT_H; ++y) {
         for (int x = 0; x < TEXT_W; ++x) {
-            rotated_buf[(TEXT_W - 1 - x) * TEXT_H + y] = text_buf[y * TEXT_W + x];
+            rotated_buf[x * TEXT_H + (TEXT_H - 1 - y)] = text_buf[y * TEXT_W + x];
         }
     }
 
