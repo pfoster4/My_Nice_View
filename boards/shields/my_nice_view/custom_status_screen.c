@@ -535,6 +535,238 @@ static int text_width(const char *s) {
     return (int)strlen(s) * 6 - 1;
 }
 
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#include <zmk/events/keycode_state_changed.h>
+
+/* Letter Rain: local display only, off at boot.
+ * Hold Esc for at least 1 second, then release to toggle. */
+enum {
+    RAIN_HOLD_MS = 1000,
+    RAIN_DEMO_MS = 60000,
+    RAIN_SPEED_PX_PER_SEC = 90,
+    RAIN_MAX_AGE_MS = 250,
+    RAIN_CAPACITY = 16,
+    RAIN_LANES = 7,
+    RAIN_TOP = MAP_Y + 11,
+    RAIN_BOTTOM = MAP_Y + MAP_H,
+    /* USB HID Keyboard/Keypad usage IDs, not encoded ZMK bindings. */
+    RAIN_HID_A = 0x04, RAIN_HID_Z = 0x1d,
+    RAIN_HID_1 = 0x1e, RAIN_HID_9 = 0x26, RAIN_HID_0 = 0x27,
+    RAIN_HID_ESC = 0x29,
+    RAIN_HID_KP_1 = 0x59, RAIN_HID_KP_9 = 0x61, RAIN_HID_KP_0 = 0x62,
+};
+
+struct rain_key {
+    uint32_t at;
+    char ch;
+};
+
+/* The listener and the LVGL timer share only this small, locked handoff. */
+static struct {
+    struct k_spinlock lock;
+    uint32_t start;
+    uint32_t generation;
+    uint32_t esc_start;
+    uint32_t esc_generation;
+    bool enabled;
+    bool esc_down;
+    uint8_t count;
+    struct rain_key pending[RAIN_CAPACITY];
+} rain_input;
+
+/* Only the LVGL side touches the sprites and draws into the canvas. */
+static struct rain_sprite {
+    uint32_t start;
+    uint8_t x;
+    char ch;
+} rain_sprites[RAIN_CAPACITY];
+
+static bool rain_visible;
+static uint32_t rain_draw_generation;
+static uint32_t rain_frame_time;
+static unsigned int rain_next_lane;
+
+static void rain_set_locked(bool enabled, uint32_t now) {
+    rain_input.enabled = enabled;
+    rain_input.start = now;
+    ++rain_input.generation;
+    rain_input.count = 0;
+    memset(rain_input.pending, 0, sizeof(rain_input.pending));
+}
+
+static void rain_expire_locked(uint32_t now) {
+    if (rain_input.enabled && now - rain_input.start >= RAIN_DEMO_MS) {
+        rain_set_locked(false, now);
+    }
+}
+
+static char rain_character(uint32_t keycode) {
+    if (keycode >= RAIN_HID_A && keycode <= RAIN_HID_Z) {
+        return (char)('A' + keycode - RAIN_HID_A);
+    }
+    if (keycode >= RAIN_HID_1 && keycode <= RAIN_HID_9) {
+        return (char)('1' + keycode - RAIN_HID_1);
+    }
+    if (keycode >= RAIN_HID_KP_1 && keycode <= RAIN_HID_KP_9) {
+        return (char)('1' + keycode - RAIN_HID_KP_1);
+    }
+    return keycode == RAIN_HID_0 || keycode == RAIN_HID_KP_0 ? '0' : '\0';
+}
+
+static int studio_rain_key_event(const zmk_event_t *eh) {
+    const struct zmk_keycode_state_changed *ev = as_zmk_keycode_state_changed(eh);
+    if (ev == NULL || ev->usage_page != HID_USAGE_KEY) {
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+
+    if (ev->keycode == RAIN_HID_ESC) {
+        const k_spinlock_key_t key = k_spin_lock(&rain_input.lock);
+        const uint32_t now = k_uptime_get_32();
+        rain_expire_locked(now);
+
+        if (ev->state && !rain_input.esc_down) {
+            rain_input.esc_down = true;
+            rain_input.esc_start = now;
+            rain_input.esc_generation = rain_input.generation;
+        } else if (!ev->state && rain_input.esc_down) {
+            rain_input.esc_down = false;
+            if (now - rain_input.esc_start >= RAIN_HOLD_MS &&
+                rain_input.esc_generation == rain_input.generation) {
+                rain_set_locked(!rain_input.enabled, now);
+            }
+        }
+        k_spin_unlock(&rain_input.lock, key);
+    } else if (ev->state) {
+        const char ch = rain_character(ev->keycode);
+        if (ch != '\0') {
+            const k_spinlock_key_t key = k_spin_lock(&rain_input.lock);
+            const uint32_t now = k_uptime_get_32();
+            rain_expire_locked(now);
+
+            if (rain_input.enabled && rain_input.count < ARRAY_SIZE(rain_input.pending)) {
+                rain_input.pending[rain_input.count++] = (struct rain_key){.at = now, .ch = ch};
+            }
+            k_spin_unlock(&rain_input.lock, key);
+        }
+    }
+
+    /* Never consume the key event, including Esc. */
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(studiomax_rain, studio_rain_key_event);
+ZMK_SUBSCRIPTION(studiomax_rain, zmk_keycode_state_changed);
+
+static int rain_y_at(const struct rain_sprite *sprite, uint32_t now) {
+    const uint32_t age = now - sprite->start;
+    /* Cap before multiplying so even a long sleep cannot overflow. */
+    if (age >= 2000) {
+        return RAIN_BOTTOM;
+    }
+    return RAIN_TOP + (int)(age * RAIN_SPEED_PX_PER_SEC / 1000);
+}
+
+static bool rain_step(void) {
+    struct rain_key pending[RAIN_CAPACITY];
+    const k_spinlock_key_t key = k_spin_lock(&rain_input.lock);
+    const uint32_t now = k_uptime_get_32();
+    rain_expire_locked(now);
+
+    const bool enabled = rain_input.enabled;
+    const uint32_t generation = rain_input.generation;
+    const unsigned int count = rain_input.count;
+    if (count > 0) {
+        const size_t bytes = count * sizeof(pending[0]);
+        memcpy(pending, rain_input.pending, bytes);
+        memset(rain_input.pending, 0, bytes);
+        rain_input.count = 0;
+    }
+    k_spin_unlock(&rain_input.lock, key);
+
+    bool redraw = rain_visible != enabled;
+    rain_visible = enabled;
+    if (generation != rain_draw_generation) {
+        memset(rain_sprites, 0, sizeof(rain_sprites));
+        rain_next_lane = 0;
+        rain_draw_generation = generation;
+        redraw = true;
+    }
+    if (!enabled) {
+        return redraw;
+    }
+
+    for (unsigned int i = 0; i < ARRAY_SIZE(rain_sprites); ++i) {
+        struct rain_sprite *sprite = &rain_sprites[i];
+        if (sprite->ch != '\0') {
+            if (rain_y_at(sprite, now) >= RAIN_BOTTOM) {
+                sprite->ch = '\0';
+                redraw = true; /* Erase the final visible frame. */
+            } else if (rain_y_at(sprite, now) != rain_y_at(sprite, rain_frame_time)) {
+                redraw = true;
+            }
+        }
+    }
+
+    unsigned int slot = 0;
+    for (unsigned int i = 0; i < count; ++i) {
+        if (now - pending[i].at > RAIN_MAX_AGE_MS) {
+            continue;
+        }
+        while (slot < ARRAY_SIZE(rain_sprites) && rain_sprites[slot].ch != '\0') {
+            ++slot;
+        }
+        if (slot == ARRAY_SIZE(rain_sprites)) {
+            break; /* Drop visual effects under load, not keyboard events. */
+        }
+        const unsigned int lane = (rain_next_lane * 3u) % RAIN_LANES;
+        rain_next_lane = (rain_next_lane + 1u) % RAIN_LANES;
+        rain_sprites[slot++] = (struct rain_sprite){
+            .start = now,
+            .x = (uint8_t)(4 + lane * 9u),
+            .ch = pending[i].ch,
+        };
+        redraw = true;
+    }
+
+    rain_frame_time = now;
+    return redraw;
+}
+
+/* The status font already has the other letters and all ten digits. */
+static const uint8_t rain_extra[26][7] = {
+    ['D' - 'A'] = {30, 17, 17, 17, 17, 17, 30},
+    ['G' - 'A'] = {14, 17, 16, 23, 17, 17, 14},
+    ['H' - 'A'] = {17, 17, 17, 31, 17, 17, 17},
+    ['J' - 'A'] = {7, 2, 2, 2, 2, 18, 12},
+    ['Q' - 'A'] = {14, 17, 17, 17, 21, 18, 13},
+    ['X' - 'A'] = {17, 17, 10, 4, 10, 17, 17},
+    ['Z' - 'A'] = {31, 1, 2, 4, 8, 16, 31},
+};
+
+static void rain_draw(void) {
+    for (unsigned int i = 0; i < ARRAY_SIZE(rain_sprites); ++i) {
+        const struct rain_sprite *sprite = &rain_sprites[i];
+        const unsigned char ch = (unsigned char)sprite->ch;
+        if (ch == '\0') {
+            continue;
+        }
+
+        const uint8_t *g = glyphs[ch];
+        if (ch >= 'A' && ch <= 'Z' && rain_extra[ch - 'A'][0] != 0) {
+            g = rain_extra[ch - 'A'];
+        }
+        const int y = rain_y_at(sprite, rain_frame_time);
+        for (int row = 0; row < 7 && y + row < RAIN_BOTTOM; ++row) {
+            for (int col = 0; col < 5; ++col) {
+                if (g[row] & (16u >> col)) {
+                    ink(sprite->x + col, y + row);
+                }
+            }
+        }
+    }
+}
+#endif /* CONFIG_ZMK_SPLIT_ROLE_CENTRAL */
+
 static void text(const char *s, int x, int y) {
     for (; *s; ++s, x += 6) {
         const unsigned ch = (unsigned char)*s;
@@ -565,7 +797,6 @@ static void render(lv_obj_t *canvas, const struct display_state *state) {
     }
     text(battery, 3, 5);
     const int width = text_width(state->connection);
-    /* Fit both indicators on one line when there is room. */
     const int conn_y = text_width(battery) + width + 10 <= VIEW_W ? 5 : 15;
     text(state->connection, VIEW_W - 3 - width, conn_y);
 
@@ -575,8 +806,12 @@ static void render(lv_obj_t *canvas, const struct display_state *state) {
     }
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-    /* Preserve the left display's existing base-map fallback. */
-    const bool show_map = true;
+    const bool show_map = !rain_visible;
+    if (rain_visible) {
+        rain_draw();
+        const char *badge = "RAIN ON";
+        text(badge, (VIEW_W - text_width(badge)) / 2, 30);
+    }
 #else
     const bool show_map = state->layer == 0 || state->layer == NUMBERS_LAYER;
 #endif
@@ -611,8 +846,14 @@ static struct display_state displayed;
 
 static void tick(lv_timer_t *timer) {
     const struct display_state state = read_state();
-    if (state.battery != displayed.battery || state.layer != displayed.layer ||
-        state.profile != displayed.profile || strcmp(state.connection, displayed.connection) != 0) {
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    const bool rain_dirty = rain_step();
+#else
+    const bool rain_dirty = false;
+#endif
+    if (rain_dirty || state.battery != displayed.battery || state.layer != displayed.layer ||
+        state.profile != displayed.profile ||
+        strcmp(state.connection, displayed.connection) != 0) {
         render(timer->user_data, &state);
         displayed = state;
     }
@@ -629,6 +870,9 @@ lv_obj_t *zmk_display_status_screen(void) {
     lv_obj_align(canvas, LV_ALIGN_CENTER, 0, 0);
 
     displayed = read_state();
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    (void)rain_step();
+#endif
     render(canvas, &displayed);
     lv_timer_t *timer = lv_timer_create(tick, UI_MS, canvas);
     if (timer != NULL) {
