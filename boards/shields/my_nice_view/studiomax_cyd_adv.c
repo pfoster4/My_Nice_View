@@ -7,6 +7,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <zephyr/bluetooth/conn.h>
+
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/kernel.h>
@@ -49,6 +51,23 @@ static int cyd_set_layer(struct bt_le_ext_adv *adv, uint8_t layer) {
     return bt_le_ext_adv_set_data(adv, ad, ARRAY_SIZE(ad), NULL, 0);
 }
 
+static void cyd_check_split_peer(struct bt_conn *conn, void *user_data) {
+    bool *connected = user_data;
+    struct bt_conn_info info;
+
+    if (bt_conn_get_info(conn, &info) == 0 &&
+        info.role == BT_CONN_ROLE_CENTRAL &&
+        info.state == BT_CONN_STATE_CONNECTED) {
+        *connected = true;
+    }
+}
+
+static bool cyd_split_connected(void) {
+    bool connected = false;
+    bt_conn_foreach(BT_CONN_TYPE_LE, cyd_check_split_peer, &connected);
+    return connected;
+}
+
 static void cyd_run(void *a, void *b, void *c) {
     ARG_UNUSED(a);
     ARG_UNUSED(b);
@@ -67,7 +86,21 @@ static void cyd_run(void *a, void *b, void *c) {
             k_sleep(K_SECONDS(1));
             continue;
         }
+        if (!cyd_split_connected()) {
+            if (started) {
+                const int err = bt_le_ext_adv_stop(adv);
+                if (err == 0) {
+                    started = false;
+                    last_error = 0;
+                } else if (err != last_error) {
+                    LOG_WRN("CYD advertising stop failed: %d", err);
+                    last_error = err;
+                }
+            }
 
+            k_sleep(K_MSEC(250));
+            continue;
+        }
         const uint8_t layer = zmk_keymap_layer_active(CYD_NUMBERS_LAYER) ?
                               CYD_NUMBERS_LAYER : 0;
         const char *step = "create";
@@ -104,7 +137,7 @@ static void cyd_run(void *a, void *b, void *c) {
         } else {
             last_error = 0;
             /* The controller repeats the payload; only update it on change. */
-            (void)k_sem_take(&cyd_layer_changed, K_SECONDS(2));
+            (void)k_sem_take(&cyd_layer_changed, K_MSEC(250));
         }
     }
 }
