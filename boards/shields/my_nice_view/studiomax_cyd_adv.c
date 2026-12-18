@@ -25,7 +25,7 @@ enum { CYD_PROTOCOL_VERSION = 1, CYD_AD_TYPE = 0x21 };
 
 /* Use legacy-format nonconnectable advertisements, 500–600 ms. */
 static const struct bt_le_adv_param cyd_params =
-    BT_LE_ADV_PARAM_INIT(0, 800, 960, NULL);
+    BT_LE_ADV_PARAM_INIT(0, 320, 400, NULL);
 
 static K_SEM_DEFINE(cyd_layer_changed, 0, 1);
 
