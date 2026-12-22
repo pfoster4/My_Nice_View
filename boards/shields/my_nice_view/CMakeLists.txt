@@ -5,7 +5,11 @@ if(CONFIG_ZMK_DISPLAY AND CONFIG_NICE_VIEW_WIDGET_STATUS)
    if(CONFIG_ZMK_SPLIT_ROLE_CENTRAL AND CONFIG_BT_EXT_ADV)
         zephyr_library_sources(studiomax_cyd_adv.c)
     endif()
-
+    
+   if(CONFIG_ZMK_SPLIT_ROLE_CENTRAL AND CONFIG_BT_GATT_CLIENT)
+        zephyr_library_sources(studiomax_dashboard_tx.c)
+   endif()
+   
   zephyr_library_sources(widgets/bolt.c)
   zephyr_library_sources(widgets/util.c)
 
