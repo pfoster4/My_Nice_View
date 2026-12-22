@@ -18,6 +18,8 @@
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/keymap.h>
 
+#include "studiomax_dashboard_peer.h"
+
 LOG_MODULE_REGISTER(studiomax_cyd, LOG_LEVEL_INF);
 
 enum { CYD_PROTOCOL_VERSION = 1, CYD_AD_TYPE = 0x21 };
@@ -52,11 +54,12 @@ static void cyd_check_split_peer(struct bt_conn *conn, void *user_data) {
     bool *connected = user_data;
     struct bt_conn_info info;
 
-    if (bt_conn_get_info(conn, &info) == 0 &&
-        info.role == BT_CONN_ROLE_CENTRAL &&
-        info.state == BT_CONN_STATE_CONNECTED) {
-        *connected = true;
-    }
+if (bt_conn_get_info(conn, &info) == 0 &&
+    info.role == BT_CONN_ROLE_CENTRAL &&
+    info.state == BT_CONN_STATE_CONNECTED &&
+    !studiomax_is_dashboard_peer(conn)) {
+    *connected = true;
+}
 }
 
 static bool cyd_split_connected(void) {
