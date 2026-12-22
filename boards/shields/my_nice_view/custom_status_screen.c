@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <string.h>
 
+
+
 #include <lvgl.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
@@ -25,6 +27,7 @@
 #include <zmk/ble.h>
 #include <zmk/endpoints.h>
 #include <zmk/keymap.h>
+#include "studiomax_dashboard_peer.h"
 #if IS_ENABLED(CONFIG_ZMK_USB)
 #include <zmk/usb.h>
 #endif
@@ -334,10 +337,20 @@ static void find_link(struct bt_conn *conn, void *data) {
     struct link_query *query = data;
     struct bt_conn_info info;
 
-    if (query->conn == NULL && bt_conn_get_info(conn, &info) == 0 &&
-        info.role == query->role && info.state == BT_CONN_STATE_CONNECTED) {
-        query->conn = bt_conn_ref(conn);
+    if (query->conn != NULL ||
+        bt_conn_get_info(conn, &info) != 0 ||
+        info.role != query->role ||
+        info.state != BT_CONN_STATE_CONNECTED) {
+        return;
     }
+
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+    if (studiomax_is_dashboard_peer(info.le.dst)) {
+        return;  /* Keep looking for the right keyboard half. */
+    }
+#endif
+
+    query->conn = bt_conn_ref(conn);
 }
 
 static struct bt_conn *split_link(uint8_t role) {
