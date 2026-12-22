@@ -345,9 +345,9 @@ static void find_link(struct bt_conn *conn, void *data) {
     }
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-    if (studiomax_is_dashboard_peer(info.le.dst)) {
-        return;  /* Keep looking for the right keyboard half. */
-    }
+if (studiomax_is_dashboard_peer(conn)) {
+    return;  /* Keep looking for the right keyboard half. */
+}
 #endif
 
     query->conn = bt_conn_ref(conn);
